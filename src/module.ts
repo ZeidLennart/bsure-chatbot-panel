@@ -2,6 +2,7 @@ import { PanelPlugin } from '@grafana/data';
 import { SimplePanel } from './components/SimplePanel';
 
 export const plugin = new PanelPlugin(SimplePanel).setPanelOptions((builder) => {
+  console.log(builder)
   return builder
     .addTextInput({
       path: 'groqApiKey',
@@ -9,9 +10,9 @@ export const plugin = new PanelPlugin(SimplePanel).setPanelOptions((builder) => 
       description: 'Enter your api key'
     })
     .addTextInput({
-      path: 'initalChatMessage',
-      name: 'Inital message.',
-      description: 'This field should contain the inital Text for the Groq API. At the end of the comand the data will be inserted.',
+      path: 'initialChatMessage',
+      name: 'Initial message.',
+      description: 'This field should contain the initial Text for the Groq API. At the end of the comand the data will be inserted.',
       defaultValue: ''
     })
     .addTextInput({

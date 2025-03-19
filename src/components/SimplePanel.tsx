@@ -1,23 +1,14 @@
 import React, { useState } from 'react';
-import { getBackendSrv, getDataSourceSrv } from '@grafana/runtime';
-import { PanelProps } from '@grafana/data';
-import { Observable } from "rxjs";
+import { getBackendSrv } from '@grafana/runtime';
+import { PanelProps, PanelData } from '@grafana/data';
 
 interface Props extends PanelProps {}
 
-interface Target {
-  datasource?: string;
-  rawSql?: string;
-  refId?: string;
-  format?: string;
+interface PanelNew {
+  id?: Number;
   title?: string;
   description?: string;
-}
-
-interface Panel {
-  targets?: Target[];
-  title?: string;
-  description?: string;
+  type?: string;
 }
 
 interface Message {
@@ -25,74 +16,57 @@ interface Message {
   role: string;
 }
 
-function convertGrafanaDataToJson(data: string | any[]) {
-  if (!data || !Array.isArray(data) || data.length === 0) {
-      console.error("Invalid data format");
-      return [];
-  }
 
-  const fields = data[0]?.fields; // Extract fields from first frame
-  if (!fields || !Array.isArray(fields)) {
-      console.error("No fields found in data");
-      return [];
-  }
+async function ExtractAndEnrichData(dashboardId: String, currentPannelId: Number, data: PanelData){
 
-  const rowCount = fields[0]?.values?.length || 0; // Number of rows
-
-  const result = [];
-
-  for (let i = 0; i < rowCount; i++) {
-      const row: { [key: string]: any } = {};
-      fields.forEach(field => {
-          row[field.name] = field.values[i]; // Map field name to corresponding value
-      });
-      result.push(row);
-  }
-
-  return result;
-}
-
-function convertDashboardData(panels: Panel[] | string): Target[] {
-  const response: Target[] = [];
-
-  // Ensure we are dealing with an array of panels
-  if (typeof panels === "string") {
-    try {
-      panels = JSON.parse(panels) as Panel[];
-    } catch (error) {
-      console.error("Invalid JSON string:", error);
-      return [];
+  const dashboardData = await getBackendSrv().get(`/api/dashboards/uid/${dashboardId}`);
+  let result: PanelNew[] = [];
+  dashboardData.dashboard.panels.forEach((panel: any) => {
+    if(panel){
+      if(panel.id != currentPannelId){
+        result.push({
+          description: panel.description ?? "",
+          title: panel.title ?? "",
+          type: panel.type ?? "",
+          id: panel.id,
+        })
+      }
     }
-  }
+  })
 
-  if (!Array.isArray(panels)) {
-    console.error("Panels must be an array");
-    return [];
-  }
+  const enrichedData = data.series.map((panel) => {
+    if (!panel.meta || !Array.isArray(panel.fields)) return null;
+    let metaData = result.find(item => item.id === 1);
 
-  for (const panel of panels) {
-    if (!panel.targets || !Array.isArray(panel.targets)) {continue};
+    return {
+      ...metaData,
+      data: panel.fields.map((field) => ({
+        name: field.name,
+        type: field.type,
+        values: field.values
+      }))
+    };
+  }).filter(Boolean);
 
-    for (const target of panel.targets) {
-      response.push({
-        datasource: target.datasource ?? "Unknown",
-        rawSql: target.rawSql ?? "",
-        refId: target.refId ?? "",
-        format: target.format ?? "",
-        title: panel.title ?? "",  
-        description: panel.description ?? ""  
-      });
-    }
-  }
+  return enrichedData;
 
-  return response;
 }
 
 
 
-export const SimplePanel: React.FC<Props> = ({ data, options }) => {
+
+export const SimplePanel: React.FC<Props> = ({ data, options, id }) => {
+  console.log(data)
   const [inputValue, setInputValue] = useState(""); 
   const [chat, setChat] = useState<Message[]>([])
+
+  React.useEffect(() => {
+    const fetchData = async () => {
+      const result = await ExtractAndEnrichData(data.request?.dashboardUID ?? "", id, data);
+      console.log(result);
+    };
+    fetchData();
+  }, [data.request?.dashboardUID, id]);
 
   const fetchGroqData = async (messages: Message[]) => {
     const apiKey = options.groqApiKey; 
@@ -119,123 +93,37 @@ export const SimplePanel: React.FC<Props> = ({ data, options }) => {
     });    
   };
 
-  async function fetchDashboard(): Promise<Target[]> {
-    try {
-      // First, fetch the list of dashboard metadata
-      const dashboardUID = data.request?.dashboardUID;
-      if (!dashboardUID) {
-        console.log("Dashboard UID not found");
-        return [];
-      }
-  
-      // ✅ Await full dashboard JSON by UID
-      const dashboardData = await getBackendSrv().get(`/api/dashboards/uid/${dashboardUID}`);
-      const convertedData = convertDashboardData(dashboardData.dashboard.panels);
-  
-      //console.log("Dashboard Data Loaded:", convertedData);
-      return convertedData; // ✅ Ensures data is available when awaited
-    } catch (err) {
-      console.error("Error fetching dashboard data:", err);
-      return [];
-    }
-  }  
+  async function submitQuestion() {
 
-  // ✅ Queries the datasource and subscribes to the Observable
-  async function queryDataSource(target: Target,) {
-    try {
-      if (!target.datasource) {
-        console.error("Datasource is missing in target:", target);
-        return;
-      }
-
-      const datasource = await getDataSourceSrv().get(target.datasource);
-
-      // Query configuration
-      // @ts-ignore
-      const response$: Observable<any> = await datasource.query({
-        targets: [
+    if(chat.length === 0){
+      const dashboardData = await ExtractAndEnrichData(data.request?.dashboardUID ?? "", id, data);
+            
+      const initialMessages: Message[] = [
           {
-            refId: target.refId ?? "A",
-            // @ts-ignore
-            rawSql: target.rawSql ?? "",
-            format: target.format ?? "table",
+              role: "system",
+              content: `${options.initalChatMessage} This is the data on the dashboard: ${JSON.stringify(dashboardData, null, 2)}.`
           },
-        ],
-        range: {
-          // @ts-ignore
-          from: new Date(Date.now() - 3600 * 1000), // Last hour
-          // @ts-ignore
-          to: new Date(),
-        },
-        intervalMs: 60000,
-        maxDataPoints: 500,
-        scopedVars: {},
-        timezone: "browser",
-      });
-
-      return new Promise((resolve, reject) => {
-        response$.subscribe({
-          next: (response) => {
-            const result = convertGrafanaDataToJson(response.data);
-            resolve(result);
-          },
-          error: (err) => {
-            console.error("Query failed:", err);
-            reject(err);
-          },
-        });
-      });
-    } catch (error) {
-      console.error("Error fetching datasource or querying data:", error);
-      return null;
-    }
-  }
-
-    async function submitQuestion() {
-      const dashboardData = await fetchDashboard();
-      if (!dashboardData){return};
-
-      if(chat.length === 0){
-
-        const newPanelData = await Promise.all(
-          dashboardData
-              .filter((target) => target.rawSql) // Ensure valid SQL queries
-              .map(async (target) => {
-                  const result = await queryDataSource(target);
-                  return {
-                      title: target.title,
-                      description: target.description,
-                      result
-                  };
-              })
-        );
-              
-        const initialMessages: Message[] = [
-            {
-                role: "system",
-                content: `${options.initalChatMessage} This is the data on the dashboard: ${JSON.stringify(newPanelData, null, 2)}.`
-            },
-            {
-                role: "user",
-                content: inputValue
-            }
-        ];
-        setChat(initialMessages);
-        fetchGroqData(initialMessages);
-      }else{
-        const furtherMessages: Message[] = [
-          ...chat,
           {
-            role: "user",
-            content: inputValue
+              role: "user",
+              content: inputValue
           }
-        ];
-        setChat(furtherMessages);
-        fetchGroqData(furtherMessages)
-      }
-
-      setInputValue(''); // Reset the input field
+      ];
+      setChat(initialMessages);
+      fetchGroqData(initialMessages);
+    }else{
+      const furtherMessages: Message[] = [
+        ...chat,
+        {
+          role: "user",
+          content: inputValue
+        }
+      ];
+      setChat(furtherMessages);
+      fetchGroqData(furtherMessages)
     }
+
+    setInputValue(''); // Reset the input field
+  }
 
   // Get the correct data source dynamically
   return (
